@@ -1,11 +1,15 @@
 import os
+import socket
 import sys
+import threading
+import time
 from configparser import ConfigParser
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import requests
 from backup_warden.app import main as app_main
 
 SAMPLE_BACKUP_SET = [
@@ -902,3 +906,74 @@ class TestFilestat:
         backups_that_were_preserved = set(os.listdir(subdir))
         expected_preserved_files = {file_map[e] for e in expected_to_be_preserved}
         assert backups_that_were_preserved == expected_preserved_files
+
+
+class TestUpdateCheck:
+    """Test the PyPI update check."""
+
+    @staticmethod
+    def _write_config(tmp_path, config_file):
+        parser = ConfigParser()
+        parser["main"] = {"path": str(tmp_path), "source": "local"}
+        parser[str(tmp_path)] = {"hourly": "24"}
+        with open(config_file, "w") as f:
+            parser.write(f)
+
+    def test_no_update_check_with_config_file(self, tmp_path, config_file, run_cli):
+        """--no-update-check is accepted next to --config and skips the request."""
+        self._write_config(tmp_path, config_file)
+
+        with patch("backup_warden.app.requests.get") as mock_get:
+            result = run_cli([f"--config={config_file}", "--no-update-check"])
+
+        assert result.returncode == 0
+        mock_get.assert_not_called()
+
+    def test_update_check_timeout_does_not_block_rotation(self, tmp_path, config_file, run_cli):
+        """The request has a timeout, and rotation goes on when it expires."""
+        self._write_config(tmp_path, config_file)
+        create_backup_dirs(tmp_path, SAMPLE_BACKUP_SET[:30])
+
+        with patch("backup_warden.app.requests.get", side_effect=requests.exceptions.ReadTimeout) as mock_get:
+            result = run_cli([f"--config={config_file}", "--delete"])
+
+        assert result.returncode == 0
+        assert mock_get.call_args.kwargs["timeout"] > 0
+        remaining = set(os.listdir(tmp_path)) - {os.path.basename(config_file)}
+        assert len(remaining) < 30
+
+    def test_update_check_has_overall_deadline(self, tmp_path, config_file, run_cli):
+        """A server that keeps sending data slowly can't hold up rotation."""
+        self._write_config(tmp_path, config_file)
+        create_backup_dirs(tmp_path, SAMPLE_BACKUP_SET[:30])
+        stop = threading.Event()
+
+        def drip(server):
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(4096)
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+                # Each byte arrives well within the socket timeout
+                while not stop.wait(0.1):
+                    conn.sendall(b" ")
+
+        real_get = requests.get
+        with socket.create_server(("127.0.0.1", 0)) as server:
+            url = f"http://127.0.0.1:{server.getsockname()[1]}/"
+            thread = threading.Thread(target=drip, args=(server,), daemon=True)
+            thread.start()
+            try:
+                with patch("backup_warden.app.UPDATE_CHECK_TIMEOUT", 1), patch(
+                    "backup_warden.app.requests.get", side_effect=lambda _, **kwargs: real_get(url, **kwargs)
+                ):
+                    start = time.monotonic()
+                    result = run_cli([f"--config={config_file}", "--delete"])
+                    elapsed = time.monotonic() - start
+            finally:
+                stop.set()
+                thread.join(5)
+
+        assert result.returncode == 0
+        assert elapsed < 5
+        remaining = set(os.listdir(tmp_path)) - {os.path.basename(config_file)}
+        assert len(remaining) < 30
