@@ -35,6 +35,7 @@ Thanks to xolox for his work on [rotate-backups](https://github.com/xolox/python
 | `--silent`                  | Suppress output unless there is a warning or error                                     | `False`                  |
 | `--delete`                  | Commit to deleting backups (DANGER ZONE)                                               | `False`                  |
 | `--no-recency-check`        | Skip the 24-hour recency check for backups                                             | `False`                  |
+| `--no-update-check`         | Do not check for newer versions on PyPI                                                | `False`                  |
 | `--print-deleted`           | Print list of files that would be deleted     | `False`                  |
 | `--print-not-deleted`       | Print list of files that would be preserved  | `False`                  |
 | `-V`, `--version`           | Display version and exit                                                               |                          |

@@ -9,6 +9,7 @@
 import argparse
 import os
 import sys
+import threading
 from importlib import metadata
 from logging.handlers import SysLogHandler
 
@@ -85,11 +86,37 @@ def setup_logging(args):
     logger.add(lambda _: sys.exit(1), level="CRITICAL")
 
 
+# Overall limit in seconds for the PyPI request, so that it can't block the rotation
+UPDATE_CHECK_TIMEOUT = 5
+
+
+def get_with_deadline(url, deadline):
+    """requests.get() limited in total duration: its own timeout only limits the wait between two reads."""
+    result = {}
+
+    def fetch():
+        try:
+            result["response"] = requests.get(url, timeout=deadline)
+        except Exception as e:
+            result["error"] = e
+
+    # Daemon thread: a request still running when we exit doesn't keep the process alive
+    thread = threading.Thread(target=fetch, daemon=True)
+    thread.start()
+    thread.join(deadline)
+
+    if "error" in result:
+        raise result["error"]
+    if "response" not in result:
+        raise TimeoutError(f"No complete response within {deadline} seconds")
+    return result["response"]
+
+
 def check_for_update():
     # Query PyPI API to get the latest version
     url = f"https://pypi.org/pypi/{__package_name__}/json"
     try:
-        response = requests.get(url)
+        response = get_with_deadline(url, UPDATE_CHECK_TIMEOUT)
     except Exception as e:
         logger.error(
             f"Failed to retrieve package information from PyPI to check for an update! URL: {url} - Exception: {e}"
@@ -346,7 +373,15 @@ def setup_options():
     if os.path.isfile(args.config_file):
         main_config = load_config_file(configuration_file=args.config_file, app_config=True)
         if main_config:
-            allowed_options = {"config_file", "delete", "debug", "silent", "print_deleted", "print_not_deleted"}
+            allowed_options = {
+                "config_file",
+                "delete",
+                "debug",
+                "silent",
+                "print_deleted",
+                "print_not_deleted",
+                "no_update_check",
+            }
             # We find exactly what parameters are actually passed and fail if they're used when --config is passed
             for action in parser._get_optional_actions():
                 if isinstance(action, (argparse._StoreAction, argparse._StoreTrueAction)):
