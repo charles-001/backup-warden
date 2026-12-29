@@ -9,6 +9,7 @@
 import argparse
 import os
 import sys
+import threading
 from importlib import metadata
 from logging.handlers import SysLogHandler
 
@@ -85,33 +86,50 @@ def setup_logging(args):
     logger.add(lambda _: sys.exit(1), level="CRITICAL")
 
 
+# Overall limit in seconds for the PyPI request, so that it can't block the rotation
+UPDATE_CHECK_TIMEOUT = 5
+
+
+def get_with_deadline(url, deadline):
+    """requests.get() limited in total duration: its own timeout only limits the wait between two reads."""
+    result = {}
+
+    def fetch():
+        try:
+            result["response"] = requests.get(url, timeout=deadline)
+        except Exception as e:
+            result["error"] = e
+
+    # Daemon thread: a request still running when we exit doesn't keep the process alive
+    thread = threading.Thread(target=fetch, daemon=True)
+    thread.start()
+    thread.join(deadline)
+
+    if "error" in result:
+        raise result["error"]
+    if "response" not in result:
+        raise TimeoutError(f"No complete response within {deadline} seconds")
+    return result["response"]
+
+
 def check_for_update():
     # Query PyPI API to get the latest version
     url = f"https://pypi.org/pypi/{__package_name__}/json"
     try:
-        response = requests.get(url)
+        response = get_with_deadline(url, UPDATE_CHECK_TIMEOUT)
+        response.raise_for_status()
+        latest_version = response.json()["info"]["version"]
     except Exception as e:
         logger.error(
             f"Failed to retrieve package information from PyPI to check for an update! URL: {url} - Exception: {e}"
         )
         return
 
-    if response.status_code == 200:
-        data = response.json()
-
-        # Extract the latest version from the response
-        latest_version = data["info"]["version"]
-
-        # Compare the current version with the latest version
-        if parse_version(latest_version) > parse_version(__version__):
-            logger.opt(colors=True).info(
-                f"<green>New version available!</green>\n\nCurrent version: <cyan>{__version__}</cyan>\nLatest version:"
-                f" <cyan>{latest_version}</cyan>\n\nPlease update to the latest version at your convenience"
-            )
-    else:
-        logger.error(
-            f"Failed to retrieve package information from PyPI to check for an update! URL: {url} - "
-            f"Code: {response.status_code} - Response: {response}"
+    # Compare the current version with the latest version
+    if parse_version(latest_version) > parse_version(__version__):
+        logger.opt(colors=True).info(
+            f"<green>New version available!</green>\n\nCurrent version: <cyan>{__version__}</cyan>\nLatest version:"
+            f" <cyan>{latest_version}</cyan>\n\nPlease update to the latest version at your convenience"
         )
 
 
@@ -346,7 +364,15 @@ def setup_options():
     if os.path.isfile(args.config_file):
         main_config = load_config_file(configuration_file=args.config_file, app_config=True)
         if main_config:
-            allowed_options = {"config_file", "delete", "debug", "silent", "print_deleted", "print_not_deleted"}
+            allowed_options = {
+                "config_file",
+                "delete",
+                "debug",
+                "silent",
+                "print_deleted",
+                "print_not_deleted",
+                "no_update_check",
+            }
             # We find exactly what parameters are actually passed and fail if they're used when --config is passed
             for action in parser._get_optional_actions():
                 if isinstance(action, (argparse._StoreAction, argparse._StoreTrueAction)):
