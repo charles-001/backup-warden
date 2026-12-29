@@ -117,28 +117,19 @@ def check_for_update():
     url = f"https://pypi.org/pypi/{__package_name__}/json"
     try:
         response = get_with_deadline(url, UPDATE_CHECK_TIMEOUT)
+        response.raise_for_status()
+        latest_version = response.json()["info"]["version"]
     except Exception as e:
         logger.error(
             f"Failed to retrieve package information from PyPI to check for an update! URL: {url} - Exception: {e}"
         )
         return
 
-    if response.status_code == 200:
-        data = response.json()
-
-        # Extract the latest version from the response
-        latest_version = data["info"]["version"]
-
-        # Compare the current version with the latest version
-        if parse_version(latest_version) > parse_version(__version__):
-            logger.opt(colors=True).info(
-                f"<green>New version available!</green>\n\nCurrent version: <cyan>{__version__}</cyan>\nLatest version:"
-                f" <cyan>{latest_version}</cyan>\n\nPlease update to the latest version at your convenience"
-            )
-    else:
-        logger.error(
-            f"Failed to retrieve package information from PyPI to check for an update! URL: {url} - "
-            f"Code: {response.status_code} - Response: {response}"
+    # Compare the current version with the latest version
+    if parse_version(latest_version) > parse_version(__version__):
+        logger.opt(colors=True).info(
+            f"<green>New version available!</green>\n\nCurrent version: <cyan>{__version__}</cyan>\nLatest version:"
+            f" <cyan>{latest_version}</cyan>\n\nPlease update to the latest version at your convenience"
         )
 
 

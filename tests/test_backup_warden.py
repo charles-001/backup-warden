@@ -977,3 +977,19 @@ class TestUpdateCheck:
         assert elapsed < 5
         remaining = set(os.listdir(tmp_path)) - {os.path.basename(config_file)}
         assert len(remaining) < 30
+
+    def test_update_check_non_json_response_does_not_block_rotation(self, tmp_path, config_file, run_cli):
+        """A 200 HTML response (e.g. from a proxy or login page) does not block rotation."""
+        self._write_config(tmp_path, config_file)
+        create_backup_dirs(tmp_path, SAMPLE_BACKUP_SET[:30])
+
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b"<html><body>Proxy login</body></html>"
+
+        with patch("backup_warden.app.requests.get", return_value=response):
+            result = run_cli([f"--config={config_file}", "--delete"])
+
+        assert result.returncode == 0
+        remaining = set(os.listdir(tmp_path)) - {os.path.basename(config_file)}
+        assert len(remaining) < 30
