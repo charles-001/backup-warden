@@ -816,12 +816,12 @@ class BackupWarden:
                         )
                         bucket = s3.Bucket(self.bucket)
                         for item in s3_delete_list:
+                            prefix = item["Key"].rstrip("/") + "/"
                             try:
-                                # handle each item in s3_delete_list as a prefix and delete recursively
-                                response = bucket.objects.filter(Prefix=item["Key"]).delete()
+                                response = bucket.objects.filter(Prefix=prefix).delete()
                                 self.process_deletion_response(response)
                             except ClientError as e:
-                                raise Exception(f"Error deleting objects with prefix {item['Key']}: {e}")
+                                raise Exception(f"Error deleting objects with prefix {prefix}: {e}")
                     else:
                         # delete_objects can only handle 1000 keys at a time,
                         # so we break the list into chunks and iterate over them

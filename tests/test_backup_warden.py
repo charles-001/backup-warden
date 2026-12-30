@@ -8,9 +8,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
+import boto3
 import pytest
 import requests
 from backup_warden.app import main as app_main
+from botocore.stub import Stubber
 
 SAMPLE_BACKUP_SET = [
     "2013-10-10@20:07",
@@ -993,3 +995,54 @@ class TestUpdateCheck:
         assert result.returncode == 0
         remaining = set(os.listdir(tmp_path)) - {os.path.basename(config_file)}
         assert len(remaining) < 30
+
+
+def test_s3_prefix_rotation_does_not_delete_an_excluded_sibling(config_file, run_cli):
+    """Limit recursive deletion to the prefix returned by S3, including its delimiter."""
+    bucket = "backup-warden-test"
+    expired = "archive/backup-2025-01-01/"
+    excluded = "archive/backup-2025-01-01-preserved/"
+    recent = "archive/backup-2026-01-01/"
+    resource = boto3.resource(
+        "s3", region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test"
+    )
+    client = resource.meta.client
+    with Stubber(client) as stubber, patch("backup_warden.boto3.client", return_value=client), patch(
+        "backup_warden.boto3.resource", return_value=resource
+    ), patch.dict(
+        os.environ, {"AWS_ACCESS_KEY_ID": "test", "AWS_SECRET_ACCESS_KEY": "test"}
+    ):
+        stubber.add_response(
+            "list_objects_v2",
+            {"CommonPrefixes": [{"Prefix": prefix} for prefix in (expired, excluded, recent)]},
+            {"Bucket": bucket, "Prefix": "archive/", "Delimiter": "/", "MaxKeys": 500},
+        )
+        key = expired + "payload.bin"
+        stubber.add_response("list_objects", {"Contents": [{"Key": key}]}, {"Bucket": bucket, "Prefix": expired})
+        stubber.add_response(
+            "delete_objects", {"Deleted": [{"Key": key}]}, {"Bucket": bucket, "Delete": {"Objects": [{"Key": key}]}}
+        )
+
+        result = run_cli(
+            [
+                f"--config={config_file}",
+                "--source=s3",
+                f"--bucket={bucket}",
+                "--path=archive/",
+                "--s3-only-prefixes",
+                "--daily=1",
+                "--minutely=0",
+                "--hourly=0",
+                "--weekly=0",
+                "--monthly=0",
+                "--yearly=0",
+                "--utc",
+                "--no-update-check",
+                "--no-recency-check",
+                "--exclude-list=*-preserved",
+                "--delete",
+            ]
+        )
+
+        assert result.returncode == 0
+        stubber.assert_no_pending_responses()
